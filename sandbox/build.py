@@ -10,7 +10,7 @@ import subprocess
 
 from ruamel.yaml import YAML
 
-INIT_REVISION = "00e26429bd5faf2633c4d90219ebbd429907bdac"
+INIT_REVISION = "746b05ae2effb3b50d2ea895afb8cd9bbe9f3a5b"
 MIB = 1024**2
 SCALE = {"": 0, "n": -9, "u": -6, "m": -3, "k": 3, "M": 6,
          "G": 9, "T": 12, "P": 15, "E": 18}

@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: artemnikitin/firework
-          ref: 00e26429bd5faf2633c4d90219ebbd429907bdac
+          ref: 746b05ae2effb3b50d2ea895afb8cd9bbe9f3a5b
           path: .firework
           token: ${{ secrets.FIREWORK_GITHUB_TOKEN || github.token }}
       - uses: actions/setup-go@v5
@@ -32,7 +32,7 @@ jobs:
           python-version: '3.12'
       - run: pip install 'ruamel.yaml==0.18.16' 'boto3>=1.37,<2' 'google-cloud-storage>=3,<4'
       - run: python -m unittest discover -s sandbox
-      - name: Build resident init
+      - name: Build pinned Firework guest init
         working-directory: .firework
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/fc-init" ./cmd/fc-init
       - name: Build environment catalog

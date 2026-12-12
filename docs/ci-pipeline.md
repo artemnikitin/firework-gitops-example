@@ -121,7 +121,7 @@ Firework `fc-init` artifact.
 ## Sandbox catalog
 
 Each `environments/<id>.yaml` defines one named sandbox. The separate Sandbox
-catalog workflow builds the linux/amd64 root disk with the pinned resident
+catalog workflow builds the linux/amd64 root disk with the pinned Firework guest
 init and the workspace marker fixture. The recipe uses byte quantities for
 root and workspace and rounds guest memory up to MiB. The ext4 root image
 is rounded up to the converter's MiB allocation unit.
@@ -133,6 +133,7 @@ active `sandbox/catalog.json`. Promotion compares Git ancestry and performs a
 conditional object write. A concurrent writer can cause a precondition
 failure. Rerun the newest revision after inspecting the active catalog.
 
-The feasibility init pin comes from Firework PR #67. Update both the workflow
-checkout and the recorded source pin to a merged quiesce-capable revision
-before deploying the milestone.
+The guest init is built from a fixed commit on Firework main. The active
+catalog records the source commit and binary SHA-256. Update the workflow
+checkout and the recorded source pin together. Sandbox stop and deadline
+expiry terminate the guest directly, so buffered writes can be lost.
