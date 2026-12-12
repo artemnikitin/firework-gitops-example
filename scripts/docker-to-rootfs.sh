@@ -240,6 +240,7 @@ else
     exit 1
 fi
 
+APP_CMD="${FIREWORK_ROOTFS_APP:-$APP_CMD}"
 echo "    App command: $APP_CMD"
 
 # Extract ENV from the image config for the init script.

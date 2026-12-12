@@ -1,0 +1,64 @@
+name: Sandbox catalog
+on:
+  pull_request:
+    paths: ['environments/**', 'sandbox/**', 'scripts/docker-to-rootfs.sh', '.github/workflows/sandbox.yaml']
+  push:
+    branches: [main]
+    paths: ['environments/**', 'sandbox/**', 'scripts/docker-to-rootfs.sh', '.github/workflows/sandbox.yaml']
+  workflow_dispatch:
+
+jobs:
+  catalog:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: artemnikitin/firework
+          ref: 00e26429bd5faf2633c4d90219ebbd429907bdac
+          path: .firework
+          token: ${{ secrets.FIREWORK_GITHUB_TOKEN || github.token }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .firework/go.mod
+          cache-dependency-path: .firework/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'ruamel.yaml==0.18.16' 'boto3>=1.37,<2' 'google-cloud-storage>=3,<4'
+      - run: python -m unittest discover -s sandbox
+      - name: Build resident init
+        working-directory: .firework
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$RUNNER_TEMP/fc-init" ./cmd/fc-init
+      - name: Build environment catalog
+        run: FC_INIT_BIN="$RUNNER_TEMP/fc-init" python sandbox/build.py "$RUNNER_TEMP/catalog" "$GITHUB_SHA"
+      - name: Require publication destination
+        if: github.ref == 'refs/heads/main'
+        run: test -n "$S3_BUCKET$GCS_BUCKET"
+        env:
+          S3_BUCKET: ${{ vars.S3_IMAGES_BUCKET }}
+          GCS_BUCKET: ${{ vars.GCS_IMAGES_BUCKET }}
+      - name: Promote S3 catalog
+        if: github.ref == 'refs/heads/main' && vars.S3_IMAGES_BUCKET != ''
+        run: python sandbox/publish.py s3 "$BUCKET" "$RUNNER_TEMP/catalog"
+        env:
+          BUCKET: ${{ vars.S3_IMAGES_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+      - uses: google-github-actions/auth@v3
+        if: github.ref == 'refs/heads/main' && vars.GCS_IMAGES_BUCKET != ''
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+      - name: Promote GCS catalog
+        if: github.ref == 'refs/heads/main' && vars.GCS_IMAGES_BUCKET != ''
+        run: python sandbox/publish.py gcs "$BUCKET" "$RUNNER_TEMP/catalog"
+        env:
+          BUCKET: ${{ vars.GCS_IMAGES_BUCKET }}

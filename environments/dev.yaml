@@ -1,0 +1,8 @@
+source_image: docker.io/library/alpine@sha256:9db2934886712d877c932e07249c75a59e6ca27adfbccc05261987a17bef2d63
+resources:
+  cpu: 1
+  memory: 256Mi
+  root: 128Mi
+workspace:
+  size: 128Mi
+  persist: true
