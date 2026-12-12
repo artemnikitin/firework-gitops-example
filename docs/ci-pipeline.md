@@ -117,3 +117,23 @@ CI image builds compile the bundled `scripts/fc-init/main.go`. This keeps the
 guest mount contract in the same GitOps change as the volume workload. Local
 builds may still set `FC_INIT_VERSION` explicitly to select a released
 Firework `fc-init` artifact.
+
+## Sandbox catalog
+
+Each `environments/<id>.yaml` defines one named sandbox. The separate Sandbox
+catalog workflow builds the linux/amd64 root disk with the pinned Firework guest
+init and the workspace marker fixture. The recipe uses byte quantities for
+root and workspace and rounds guest memory up to MiB. The ext4 root image
+is rounded up to the converter's MiB allocation unit.
+
+PRs build locally on the workflow runner. Main publishes to the configured
+image buckets. Each destination stores content-addressed disks under
+`sandbox/objects/`, immutable catalogs under `sandbox/revisions/`, and an
+active `sandbox/catalog.json`. Promotion compares Git ancestry and performs a
+conditional object write. A concurrent writer can cause a precondition
+failure. Rerun the newest revision after inspecting the active catalog.
+
+The guest init is built from a fixed commit on Firework main. The active
+catalog records the source commit and binary SHA-256. Update the workflow
+checkout and the recorded source pin together. Sandbox stop and deadline
+expiry terminate the guest directly, so buffered writes can be lost.

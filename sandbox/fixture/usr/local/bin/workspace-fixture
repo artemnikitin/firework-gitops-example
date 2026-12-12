@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+awk '$1 == "/dev/vdb" && $2 == "/workspace" && $3 == "ext4" {found=1} END {exit !found}' /proc/mounts
+if [ -n "${SANDBOX_DNS:-}" ]; then
+    printf 'nameserver %s\n' "$SANDBOX_DNS" > /etc/resolv.conf
+fi
+previous=false
+if [ -f /workspace/.firework-marker ]; then previous=true; fi
+printf '%s\n' mounted > /workspace/.firework-marker
+sync
+printf 'FIREWORK_WORKSPACE_READY marker=%s\n' "$previous" > /dev/console
+exec sleep infinity
