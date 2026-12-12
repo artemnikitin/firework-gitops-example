@@ -15,7 +15,7 @@ memory_mb: 4096
 # discovery.seed_hosts, ...), and those do not survive the generated
 # /sbin/init shell wrapper -- the shell drops env vars whose names are not
 # valid identifiers. Do not remove as "redundant".
-kernel_args: "console=ttyS0 reboot=k panic=1 pci=off init=/sbin/fc-init /bin/tini -- /usr/local/bin/docker-entrypoint.sh eswrapper"
+kernel_args: "console=ttyS0 reboot=k panic=1 pci=off init=/sbin/fc-init /usr/local/bin/firework-prestart /bin/tini -- /usr/local/bin/docker-entrypoint.sh eswrapper"
 network: true
 anti_affinity_group: "es-tenant-3"
 port_forwards:

@@ -1,0 +1,69 @@
+#!/bin/bash
+#
+# firework-prestart: remove Kibana and Elasticsearch runtime state that an
+# unclean stop can leave invalid, then exec the service command.
+#
+# docker-to-rootfs.sh installs this at /usr/local/bin/firework-prestart in
+# every rootfs. Kibana and Elasticsearch services put it first in their
+# kernel_args command, after fc-init and before tini:
+#
+#   init=/sbin/fc-init /usr/local/bin/firework-prestart /bin/tini -- ...
+#
+# It runs as the service user, after fc-init has dropped privileges and made
+# /usr/share/kibana/data and /usr/share/elasticsearch/config writable for it.
+#
+# Keep the bash shebang: dash, the /bin/sh of the 8.x images, drops
+# environment variables whose names contain dots, such as cluster.name.
+
+kibana_uuid=/usr/share/kibana/data/uuid
+elasticsearch_keystore=/usr/share/elasticsearch/config/elasticsearch.keystore
+uuid_pattern='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+
+log() {
+    echo "firework-prestart: $*" >&2
+}
+
+remove_file() {
+    if rm -- "$1"; then
+        log "removed $2 $1"
+    else
+        log "could not remove $2 $1"
+    fi
+}
+
+file_size() {
+    local size
+    size="$(wc -c <"$1")" || return 1
+    printf '%s\n' "$((size))"
+}
+
+# Kibana refuses to start with an empty or malformed UUID file; without the
+# file it generates a new UUID.
+if [ -f "$kibana_uuid" ]; then
+    if size="$(file_size "$kibana_uuid")"; then
+        if [ "$size" -gt 1024 ]; then
+            log "$kibana_uuid is too large for a UUID file; leaving it"
+        else
+            uuid="$(cat -- "$kibana_uuid")"
+            uuid="${uuid#"${uuid%%[![:space:]]*}"}"
+            uuid="${uuid%"${uuid##*[![:space:]]}"}"
+            if ! [[ "$uuid" =~ $uuid_pattern ]]; then
+                remove_file "$kibana_uuid" "invalid Kibana UUID file"
+            fi
+        fi
+    fi
+fi
+
+# Elasticsearch fails on an empty or truncated keystore; without the file the
+# image entrypoint creates a new one. Under 16 bytes cannot be a keystore.
+if [ -f "$elasticsearch_keystore" ]; then
+    if size="$(file_size "$elasticsearch_keystore")" && [ "$size" -lt 16 ]; then
+        remove_file "$elasticsearch_keystore" "invalid Elasticsearch keystore"
+    fi
+fi
+
+if [ "$#" -eq 0 ]; then
+    log "no command to run"
+    exit 1
+fi
+exec "$@"

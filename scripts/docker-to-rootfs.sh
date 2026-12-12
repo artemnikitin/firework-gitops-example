@@ -304,12 +304,20 @@ jq -n \
   --argjson writable_paths "$RUNTIME_WRITABLE_PATHS_JSON" \
   '{user: $user, workdir: $workdir, env: $env, writable_paths: $writable_paths}' > "$ROOTFS/etc/firework/runtime.json"
 
-# Install /sbin/fc-init compiled binary from the firework repo.
+# Install the selected /sbin/fc-init binary.
 echo "==> Installing /sbin/fc-init"
 mkdir -p "$ROOTFS/sbin"
 rm -f "$ROOTFS/sbin/fc-init"
 cp "$FC_INIT_BIN_PATH" "$ROOTFS/sbin/fc-init"
 chmod 755 "$ROOTFS/sbin/fc-init"
+
+# Install the Kibana/Elasticsearch pre-start cleanup. Services opt in by
+# naming it first in their kernel_args command; see scripts/firework-prestart.
+echo "==> Installing /usr/local/bin/firework-prestart"
+mkdir -p "$ROOTFS/usr/local/bin"
+rm -f "$ROOTFS/usr/local/bin/firework-prestart"
+cp "$SCRIPT_DIR/firework-prestart" "$ROOTFS/usr/local/bin/firework-prestart"
+chmod 755 "$ROOTFS/usr/local/bin/firework-prestart"
 
 # Generate /sbin/init wrapper from Docker metadata so services still boot
 # correctly when kernel args only specify "init=/sbin/fc-init".
