@@ -6,7 +6,7 @@ vcpus: 2
 memory_mb: 4096
 # Keep the tenant-2 stack split across hosts when the cluster has capacity.
 anti_affinity_group: "tenant-2"
-kernel_args: "console=ttyS0 reboot=k panic=1 pci=off init=/sbin/fc-init /bin/tini -- /usr/local/bin/kibana-docker"
+kernel_args: "console=ttyS0 reboot=k panic=1 pci=off init=/sbin/fc-init /usr/local/bin/firework-prestart /bin/tini -- /usr/local/bin/kibana-docker"
 network: true
 cross_node_links:
   - service: "elasticsearch"

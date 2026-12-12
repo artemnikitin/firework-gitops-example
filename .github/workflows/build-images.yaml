@@ -30,13 +30,15 @@ jobs:
       - name: Check image push backend selection
         run: bash ./scripts/test-push-images.sh
 
+      - name: Check fc-init selection
+        run: bash ./scripts/test-fc-init.sh
+
       - name: Checkout Firework (pinned config contract)
         uses: actions/checkout@v4
         with:
           repository: artemnikitin/firework
           ref: 8060a7e9cb7fd04c3a1bb884e35c30a2c1b5d22f
           path: .firework
-          token: ${{ secrets.FIREWORK_GITHUB_TOKEN || github.token }}
 
       - name: Setup Go
         uses: actions/setup-go@v5
@@ -46,6 +48,22 @@ jobs:
       - name: Validate runtime config
         working-directory: .firework
         run: go run ./cmd/configcheck --require-remote-routing --input-dir "$GITHUB_WORKSPACE"
+
+      - name: Install yq
+        run: |
+          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
+          sudo chmod +x /usr/local/bin/yq
+
+      - name: Set up oras
+        uses: oras-project/setup-oras@v1
+
+      # Fails on a moving form (main, pr-<N>) committed in fc-init.ref or a
+      # service's fc_init; warns, without failing, about committed PR builds
+      # whose PR closed unmerged or was merged with a newer main build.
+      - name: Check fc-init selections
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ./scripts/build-images.sh --check-fc-init
 
   build:
     needs: validate-config
@@ -130,11 +148,6 @@ jobs:
           echo "COMPARE_BASE_SHA=$COMPARE_BASE_SHA" >> "$GITHUB_ENV"
           echo "SHOULD_UPLOAD=$SHOULD_UPLOAD" >> "$GITHUB_ENV"
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.25.x"
-
       - name: Install dependencies
         run: |
           sudo apt-get update -qq
@@ -145,10 +158,14 @@ jobs:
           sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${{ matrix.yq_arch }}
           sudo chmod +x /usr/local/bin/yq
 
+      # Downloads the published Firework fc-init builds the services select.
+      - name: Set up oras
+        uses: oras-project/setup-oras@v1
+
       - name: Build per-tenant rootfs images (${{ matrix.target_platform }})
         env:
           TARGET_PLATFORM: ${{ matrix.target_platform }}
-          FIREWORK_GITHUB_TOKEN: ${{ secrets.FIREWORK_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           FORCE_REBUILD: ${{ env.FORCE_REBUILD }}
           COMPARE_BASE_SHA: ${{ env.COMPARE_BASE_SHA }}
         run: make build

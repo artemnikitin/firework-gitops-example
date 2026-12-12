@@ -6,11 +6,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT"
 
-CACHE_BIN_DIR="${CACHE_BIN_DIR:-.cache/bin}"
-if [[ "$CACHE_BIN_DIR" != /* ]]; then
-    CACHE_BIN_DIR="$REPO_ROOT/$CACHE_BIN_DIR"
-fi
-
 TARGET_PLATFORM="${TARGET_PLATFORM:-linux/amd64}"
 FC_INIT_BIN_INPUT="${FC_INIT_BIN:-}"
 if [[ -n "$FC_INIT_BIN_INPUT" && "$FC_INIT_BIN_INPUT" != /* ]]; then
@@ -49,86 +44,78 @@ platform_arch() {
     esac
 }
 
-install_fc_init_from_ref() {
-    local ref="$1"
-    local goarch="$2"
-    local output="$3"
-    local go_path="$REPO_ROOT/.cache/go"
-    local installed_bin
-
-    mkdir -p "$go_path" "$(dirname "$output")"
-
-    GOPATH="$go_path" GOOS=linux GOARCH="$goarch" CGO_ENABLED=0 \
-        go install "github.com/artemnikitin/firework/cmd/fc-init@${ref}"
-
-    installed_bin="$go_path/bin/fc-init"
-    if [ ! -f "$installed_bin" ]; then
-        installed_bin="$go_path/bin/linux_${goarch}/fc-init"
-    fi
-
-    if [ ! -f "$installed_bin" ]; then
-        echo "ERROR: go install completed, but fc-init was not found in $go_path/bin" >&2
-        return 1
-    fi
-
-    cp "$installed_bin" "$output"
-    chmod +x "$output"
-}
-
-configure_firework_github_access() {
-    if [ -n "${FIREWORK_GITHUB_TOKEN:-}" ]; then
-        export GOPRIVATE='github.com/artemnikitin/*'
-        export GIT_CONFIG_COUNT=1
-        export GIT_CONFIG_KEY_0="url.https://x-access-token:${FIREWORK_GITHUB_TOKEN}@github.com/.insteadOf"
-        export GIT_CONFIG_VALUE_0="https://github.com/"
-    fi
-}
-
-resolve_fc_init() {
-    local platform="$1"
-    local output="$2"
-    local goarch
-    goarch="$(platform_arch "$platform")"
-
-    mkdir -p "$CACHE_BIN_DIR"
-
-    if [ -n "$FC_INIT_BIN_INPUT" ]; then
-        if [ ! -x "$FC_INIT_BIN_INPUT" ]; then
-            echo "ERROR: FC_INIT_BIN is not executable: $FC_INIT_BIN_INPUT" >&2
-            exit 1
-        fi
-        return
-    fi
-
-    configure_firework_github_access
-
+# A local fc-init binary (FC_INIT_BIN) replaces selection for every service.
+# Otherwise each service gets the published Firework build its selection
+# names; see scripts/fc-init.sh for the forms.
+check_fc_init_overrides() {
     if [ -n "${FC_INIT_VERSION:-}" ]; then
-        local tag
-        tag="${FC_INIT_VERSION#v}"
-        tag="v${tag}"
+        echo "ERROR: FC_INIT_VERSION is no longer supported; use FC_INIT_REF=v${FC_INIT_VERSION#v}" >&2
+        exit 1
+    fi
+    if [ -n "${FC_INIT_REF:-}" ] && [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+        echo "::warning title=fc-init::FC_INIT_REF is ignored in CI; CI builds use only committed fc_init and fc-init.ref values."
+        FC_INIT_REF=""
+    fi
+    if [ -n "$FC_INIT_BIN_INPUT" ] && [ ! -x "$FC_INIT_BIN_INPUT" ]; then
+        echo "ERROR: FC_INIT_BIN is not executable: $FC_INIT_BIN_INPUT" >&2
+        exit 1
+    fi
+}
 
-        local url
-        url="https://github.com/artemnikitin/firework/releases/download/${tag}/fc-init-linux-${goarch}"
-        echo "Downloading fc-init for ${platform} from release ${tag}"
-        if curl -fsSL "$url" -o "$output"; then
-            chmod +x "$output"
-            return
+# Committed values must not move: check fc-init.ref and every service's
+# fc_init, including services this run would skip.
+check_committed_fc_init_refs() {
+    local failed=0 svc_file value
+    REPO_FC_INIT_REF="$(fc_init_read_ref_file "$FC_INIT_REF_FILE")" || failed=1
+    if [ -n "$REPO_FC_INIT_REF" ]; then
+        fc_init_check_fixed "fc-init.ref" "$REPO_FC_INIT_REF" || failed=1
+    fi
+    for svc_file in tenants/*/*.yaml tenants/*/*.yml; do
+        [ -f "$svc_file" ] || continue
+        value="$(yaml_value "$svc_file" fc_init "")"
+        if [ -n "$value" ]; then
+            fc_init_check_fixed "$svc_file: fc_init" "$value" || failed=1
         fi
+    done
+    [ "$failed" -eq 0 ] || exit 1
+}
 
-        echo "::warning::Release asset fc-init-linux-${goarch} was not found for ${tag}. Building fc-init from source tag ${tag}."
-        install_fc_init_from_ref "$tag" "$goarch" "$output"
+# Warn, without failing, about committed PR builds that drifted from main.
+warn_fc_init_drift() {
+    local svc_file value
+    if [ -n "$REPO_FC_INIT_REF" ]; then
+        fc_init_drift "fc-init.ref" "$REPO_FC_INIT_REF"
+    fi
+    for svc_file in tenants/*/*.yaml tenants/*/*.yml; do
+        [ -f "$svc_file" ] || continue
+        value="$(yaml_value "$svc_file" fc_init "")"
+        if [ -n "$value" ]; then
+            fc_init_drift "$svc_file" "$value"
+        fi
+    done
+}
+
+# Prints the fc-init binary for one service, downloading it when needed.
+fc_init_for_service() {
+    local svc_file="$1" platform="$2" label="$3" ref sha bin
+    if [ -n "$FC_INIT_BIN_INPUT" ]; then
+        echo "fc-init for ${label} (${platform}): local binary $FC_INIT_BIN_INPUT" >&2
+        printf '%s\n' "$FC_INIT_BIN_INPUT"
         return
     fi
-
-    echo "FC_INIT_VERSION not set; building bundled fc-init for ${platform}"
-    GOOS=linux GOARCH="$goarch" CGO_ENABLED=0 \
-        go build -ldflags "-s -w" -o "$output" ./scripts/fc-init/main.go
+    ref="$(fc_init_select "${FC_INIT_REF:-}" "$(yaml_value "$svc_file" fc_init "")" "$REPO_FC_INIT_REF")"
+    bin="$(fc_init_fetch "$ref" "$platform" "$FC_INIT_CACHE_DIR")" || exit 1
+    sha="$(fc_init_resolve "$ref")" || exit 1
+    echo "fc-init for ${label} (${platform}): ${ref} -> ${sha}" >&2
+    printf '%s\n' "$bin"
 }
 
 GLOBAL_PIPELINE_PATHS=(
     "scripts/docker-to-rootfs.sh"
     "scripts/build-images.sh"
-    "scripts/fc-init"
+    "scripts/fc-init.sh"
+    "scripts/firework-prestart"
+    "fc-init.ref"
     "Makefile"
     ".github/workflows/build-images.yaml"
 )
@@ -199,7 +186,6 @@ yaml_value() {
 
 build_images() {
     local platform="$1"
-    local fc_init_bin="$2"
 
     for tenant_dir in tenants/*/; do
         [ -d "$tenant_dir" ] || continue
@@ -241,6 +227,9 @@ build_images() {
             local overlay_arg
             overlay_arg="$(overlay_arg_for "$tenant_id" "$base_name")"
 
+            local fc_init_bin
+            fc_init_bin="$(fc_init_for_service "$svc_file" "$platform" "${tenant_id}-${base_name}")"
+
             echo "Building $output from $source_image"
             bash ./scripts/docker-to-rootfs.sh "$source_image" "$output" "$size_mb" \
                 "${overlay_arg:-}" "$fc_init_bin" "$platform"
@@ -251,9 +240,24 @@ build_images() {
 }
 
 configure_tool_paths
-TARGET_ARCH="$(platform_arch "$TARGET_PLATFORM")"
-FC_INIT_BIN_FOR_PLATFORM="${FC_INIT_BIN_INPUT:-$CACHE_BIN_DIR/fc-init-linux-$TARGET_ARCH}"
-resolve_fc_init "$TARGET_PLATFORM" "$FC_INIT_BIN_FOR_PLATFORM"
+platform_arch "$TARGET_PLATFORM" >/dev/null
+
+# shellcheck source=scripts/fc-init.sh
+source "$SCRIPT_DIR/fc-init.sh"
+FC_INIT_REF_FILE="$REPO_ROOT/fc-init.ref"
+FC_INIT_CACHE_DIR="$REPO_ROOT/.cache/fc-init"
+REPO_FC_INIT_REF=""
+fc_init_init
+trap fc_init_cleanup EXIT
+
+check_fc_init_overrides
+check_committed_fc_init_refs
+
+if [ "${1:-}" = "--check-fc-init" ]; then
+    warn_fc_init_drift
+    echo "fc-init selections are valid."
+    exit 0
+fi
 
 SKIP_ELIGIBLE=false
 if skip_eligible; then
@@ -262,4 +266,4 @@ elif diff_base_usable; then
     echo "Shared pipeline inputs changed since $COMPARE_BASE_SHA; building every image."
 fi
 
-build_images "$TARGET_PLATFORM" "$FC_INIT_BIN_FOR_PLATFORM"
+build_images "$TARGET_PLATFORM"

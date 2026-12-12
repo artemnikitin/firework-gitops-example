@@ -4,7 +4,7 @@ rootfs_size_mb: 2048
 node_type: "web"
 vcpus: 2
 memory_mb: 2048
-kernel_args: "console=ttyS0 reboot=k panic=1 pci=off init=/sbin/fc-init /bin/tini -- /usr/local/bin/kibana-docker"
+kernel_args: "console=ttyS0 reboot=k panic=1 pci=off init=/sbin/fc-init /usr/local/bin/firework-prestart /bin/tini -- /usr/local/bin/kibana-docker"
 network: true
 cross_node_links:
   - service: "elasticsearch"

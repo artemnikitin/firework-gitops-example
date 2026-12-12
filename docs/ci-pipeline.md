@@ -19,9 +19,10 @@ skips a tenant service when its YAML file and overlay directories
 (`configs/<service>/`, `configs/<tenant>-<service>/`) haven't changed since a
 comparison commit (the PR's base commit, or the previous commit on `push`). A
 change to any shared pipeline input (`scripts/docker-to-rootfs.sh`,
-`scripts/build-images.sh`, `scripts/fc-init/`, `Makefile`, or the workflow
-file itself) forces a full rebuild of every service, since those affect every
-image.
+`scripts/build-images.sh`, `scripts/fc-init.sh`, `scripts/firework-prestart`,
+`fc-init.ref`, `Makefile`, or the workflow file itself) forces a full rebuild
+of every service, since those affect every image. A changed `fc_init` in a
+service YAML rebuilds that service.
 
 This cannot detect a mutable `source_image` tag being re-pushed upstream. The
 weekly scheduled run therefore always does a full rebuild and upload. You can
@@ -113,7 +114,82 @@ Host ports may repeat across services when the scheduler can place them on
 separate nodes. A repeated host port within one service is invalid and fails
 validation before image builds.
 
-CI image builds compile the bundled `scripts/fc-init/main.go`. This keeps the
-guest mount contract in the same GitOps change as the volume workload. Local
-builds may still set `FC_INIT_VERSION` explicitly to select a released
-Firework `fc-init` artifact.
+Before the image builds, the same job runs
+`scripts/build-images.sh --check-fc-init`, described below.
+
+## fc-init
+
+Every image carries `/sbin/fc-init` from a build that Firework CI published to
+`ghcr.io/artemnikitin/firework-fc-init` (see Firework's
+[`docs/fc-init-builds.md`](https://github.com/artemnikitin/firework/blob/main/docs/fc-init-builds.md)).
+`scripts/fc-init.sh` resolves the selection to one full commit, downloads it
+with `oras`, verifies `SHA256SUMS`, and caches it under `.cache/fc-init/`. The
+build log names the commit for every service, and `docker-to-rootfs.sh` still
+checks the binary's ELF architecture.
+
+A selection is one of:
+
+| Form | Meaning | Moves |
+| --- | --- | --- |
+| `main` | newest build from Firework `main` | yes |
+| `main@<sha>` | that commit, which must be on `main` | no |
+| `pr-<N>` | newest build from Firework PR N's head | yes |
+| `pr-<N>@<sha>` | that commit, which must be a build from PR N | no |
+| `vX.Y.Z` | the build of that Firework release's tagged commit | no |
+
+`<sha>` is the 7-character short form or the full 40 characters. A short SHA
+is matched only against published builds, and fails when it matches none or
+more than one. `vX.Y.Z` fails with "release ... is not published" until
+Firework publishes that release.
+
+Where it is set, in order of precedence:
+
+1. `FC_INIT_REF`, for manual and test builds. CI ignores it.
+2. `fc_init` in a service YAML, a build-only field like `source_image`:
+
+   ```yaml
+   source_image: "docker.elastic.co/kibana/kibana:8.19.11"
+   rootfs_size_mb: 2048
+   fc_init: "pr-123@1a2b3c4"  # build-only; omit for the default
+   ```
+
+3. `fc-init.ref` at the repository root: one value, `#` comments allowed.
+4. `main`, when none of these is set.
+
+Values in `fc_init` and `fc-init.ref` must be fixed forms (`main@<sha>`,
+`pr-<N>@<sha>` or `vX.Y.Z`); `--check-fc-init` fails the run on a moving one.
+It also warns, without failing, when a committed value is a build of a
+Firework PR that closed without merging, or that merged while a newer `main`
+build exists.
+
+A new Firework `main` commit does not trigger a rebuild here. Services on the
+default pick it up the next time they rebuild (their own change, a forced
+rebuild or the weekly full rebuild), so services can carry different `main`
+commits. Commit `fc-init.ref` to hold every service on one build.
+
+Placement does not consider which `fc-init` an image carries. For a guest
+protocol change, select the newer init only once every agent supports it.
+
+Local builds can also set `FC_INIT_BIN` to a binary for the target platform,
+which replaces selection for every service. Registry pulls need no login.
+GitHub API calls (checking a `main@` commit, drift warnings) use `GH_TOKEN` or
+`GITHUB_TOKEN` when set; unauthenticated calls are enough for a local build.
+
+`scripts/test-fc-init.sh` checks selection against a fake registry and runs in
+CI.
+
+### Kibana and Elasticsearch pre-start cleanup
+
+`docker-to-rootfs.sh` installs `scripts/firework-prestart` at
+`/usr/local/bin/firework-prestart` in every image. Kibana and Elasticsearch
+services name it first in their `kernel_args` command:
+
+```text
+init=/sbin/fc-init /usr/local/bin/firework-prestart /bin/tini -- /usr/local/bin/kibana-docker
+```
+
+It runs as the service user after `fc-init` drops privileges, removes a
+Kibana UUID file that is not a valid UUID and an Elasticsearch keystore under
+16 bytes (states an unclean stop can leave), then `exec`s the rest of the
+command. It uses bash because dash, the `/bin/sh` of the 8.x images, drops
+environment variables with dots in their names, such as `cluster.name`.
